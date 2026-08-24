@@ -37,14 +37,13 @@ enum InputIndex
     IN_MAXIMUM_ATTEMPTS,            // 11
     IN_SWING_HIGH_REFERENCE,        // 12
     IN_SWING_LOW_REFERENCE,         // 13
-    IN_PVAH_REFERENCE,              // 14 placeholder
-    IN_PVAL_REFERENCE,              // 15 placeholder
-    IN_WDVAH_REFERENCE,             // 16 placeholder
-    IN_WDVAL_REFERENCE,   
-    // AREA TOLERANCES
-    IN_PVA_AREA_TOLERANCE_TICKS,
-    IN_WDVA_AREA_TOLERANCE_TICKS,          
-    IN_DEBUG                        // 18
+    IN_PVAH_REFERENCE,              // 14
+    IN_PVAL_REFERENCE,              // 15
+    IN_WDVAH_REFERENCE,             // 16
+    IN_WDVAL_REFERENCE,             // 17
+    IN_PVA_AREA_TOLERANCE_TICKS,    // 18
+    IN_WDVA_AREA_TOLERANCE_TICKS,   // 19
+    IN_DEBUG                        // 20
 };
 
 // =============================================================================
@@ -70,10 +69,8 @@ enum PersistentKey
     PK_LAST_SWING_LOW_CLASS,
     PK_TREND_DIRECTION,
     PK_OR_READY_LOGGED,
-    PK_WDVA_SIGNAL_LOGGED
+    PK_WDVA_SIGNAL_LOGGED,
     PK_WDVA_LOCKED
-    PK_LOCKED_WDVAH,
-    PK_LOCKED_WDVAL
 };
 
 enum FloatPersistentKey
@@ -83,7 +80,9 @@ enum FloatPersistentKey
     PFK_HIGHEST_CONFIRMED_HIGH,
     PFK_LOWEST_CONFIRMED_LOW,
     PFK_PROTECTED_HL,
-    PFK_PROTECTED_LH
+    PFK_PROTECTED_LH,
+    PFK_LOCKED_WDVAH,
+    PFK_LOCKED_WDVAL
 };
 
 // =============================================================================
@@ -117,7 +116,7 @@ struct Snapshot
     TimedValue PreviousCD;
     TimedValue ORHigh;
     TimedValue ORLow;
-    // V2 additions (wired; logic UNRESOLVED)
+    // V2 additions: prior-day PVA and lockable WDVA value areas
     TimedValue WDVAH;
     TimedValue WDVAL;
     TimedValue PVAH;
@@ -342,6 +341,9 @@ static void ResetDailyState(SCStudyInterfaceRef sc, int tradingDay)
     sc.GetPersistentInt(PK_TREND_DIRECTION)        = 0;
     sc.GetPersistentInt(PK_OR_READY_LOGGED)        = 0;
     sc.GetPersistentInt(PK_WDVA_SIGNAL_LOGGED)     = 0;
+    sc.GetPersistentInt(PK_WDVA_LOCKED)            = 0;
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAH)           = 0.0f;
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAL)           = 0.0f;
     sc.GetPersistentFloat(PFK_LAST_SWING_HIGH)        = 0.0f;
     sc.GetPersistentFloat(PFK_LAST_SWING_LOW)         = 0.0f;
     sc.GetPersistentFloat(PFK_HIGHEST_CONFIRMED_HIGH) = -FLT_MAX;
@@ -676,36 +678,6 @@ static void RunOpenRangeEngine(SCStudyInterfaceRef sc, int index,
 }
 
 // =============================================================================
-// MODULE: WDVA ENGINE — UNRESOLVED
-// =============================================================================
-static void RunWdvaEngine(SCStudyInterfaceRef sc, const SCDateTime& /*timestamp*/,
-    const Snapshot& snapshot, bool debug)
-{
-    // UNRESOLVED: WDVA signal logic not defined.
-    if (debug)
-    {
-        SCString msg;
-        msg.Format("V2 WDVA ENGINE: UNRESOLVED — "
-            "WDVAH valid=%d(%f) WDVAL valid=%d(%f)",
-            snapshot.WDVAH.Valid ? 1 : 0, snapshot.WDVAH.Value,
-            snapshot.WDVAL.Valid ? 1 : 0, snapshot.WDVAL.Value);
-        sc.AddMessageToLog(msg, 0);
-    }
-}
-
-// =============================================================================
-// MODULE: CONFLUENCE GATE — UNRESOLVED
-// =============================================================================
-static bool RunConfluenceGate(SCStudyInterfaceRef sc,
-    const char* signalSource, bool debug)
-{
-    SCString msg;
-    msg.Format("V2 GATE: BLOCKED — %s confluence rule UNRESOLVED.", signalSource);
-    Debug(sc, debug, msg);
-    return false;
-}
-
-// =============================================================================
 // DATA CHECK DIAGNOSTIC (debug only)
 // =============================================================================
 static void LogDataCheck(SCStudyInterfaceRef sc, int index, bool debug)
@@ -739,12 +711,12 @@ static void LogDataCheck(SCStudyInterfaceRef sc, int index, bool debug)
 // =============================================================================
 
 static void RunWdvaLockEngine(
-    SCStudyInterfaceRef* sc,
+    SCStudyInterfaceRef sc,
     const SCDateTime& timestamp,
     const Snapshot& snapshot,
-    bool* debug)
+    bool debug)
 {
-    if (sc->GetPersistentInt(PK_WDVA_LOCKED))
+    if (sc.GetPersistentInt(PK_WDVA_LOCKED) != 0)
         return;
 
     const int hour = timestamp.GetHour();
@@ -757,24 +729,24 @@ static void RunWdvaLockEngine(
     if (!snapshot.WDVAH.Valid || !snapshot.WDVAL.Valid)
         return;
 
-    sc->GetPersistentFloat(PK_LOCKED_WDVAH) =
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAH) =
         static_cast<float>(snapshot.WDVAH.Value);
 
-    sc->GetPersistentFloat(PK_LOCKED_WDVAL) =
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAL) =
         static_cast<float>(snapshot.WDVAL.Value);
 
-    sc->GetPersistentInt(PK_WDVA_LOCKED) = 1;
+    sc.GetPersistentInt(PK_WDVA_LOCKED) = 1;
 
     if (debug)
     {
         SCString msg;
         msg.Format(
             "V2 WDVA LOCKED: time=%s WDVAH=%f WDVAL=%f",
-            sc->FormatDateTimeMS(timestamp).GetChars(),
+            sc.FormatDateTimeMS(timestamp).GetChars(),
             snapshot.WDVAH.Value,
             snapshot.WDVAL.Value);
 
-        sc->AddMessageToLog(msg, 0);
+        sc.AddMessageToLog(msg, 0);
     }
 }
 // =============================================================================
@@ -796,107 +768,67 @@ static void EvaluateBar(SCStudyInterfaceRef sc, int index, bool debug)
     if (!IsMESSymbol(sc))
     { Debug(sc, debug, "V2 PASS: trade symbol does not begin with MES."); return; }
 
-    const int tradingDay = sc->GetTradingDayDate(timestamp);
+    const int tradingDay = sc.GetTradingDayDate(timestamp);
 
-if (sc->GetPersistentInt(PK_TRADING_DAY) != tradingDay)
-{
-    ResetDailyState(sc, tradingDay);
+    if (sc.GetPersistentInt(PK_TRADING_DAY) != tradingDay)
+        ResetDailyState(sc, tradingDay);
 
-    sc->GetPersistentInt(PK_WDVA_LOCKED) = 0;
-    sc->GetPersistentFloat(PK_LOCKED_WDVAH) = 0.0f;
-    sc->GetPersistentFloat(PK_LOCKED_WDVAL) = 0.0f;
-}
+    LogDataCheck(sc, index, debug);
 
-LogDataCheck(sc, index, debug);
+    const Snapshot snapshot = LoadSnapshot(sc, timestamp);
 
-const Snapshot snapshot = LoadSnapshot(sc, timestamp);
+    RunWdvaLockEngine(sc, timestamp, snapshot, debug);
 
-RunWdvaLockEngine(sc, timestamp, snapshot, debug);
     // =============================================================================
-// AREA DETECTION — PVA / WDVA
-// =============================================================================
+    // AREA DETECTION — PVA / WDVA
+    // =============================================================================
 
 const int pvaToleranceTicks =
-sc->Input[IN_PVA_AREA_TOLERANCE_TICKS].GetInt();
+    sc.Input[IN_PVA_AREA_TOLERANCE_TICKS].GetInt();
 
 const int wdvaToleranceTicks =
-sc->Input[IN_WDVA_AREA_TOLERANCE_TICKS].GetInt();
-
-const bool nearPVAH =
-snapshot.PVAH.Valid &&
-IsNear(
-    sc->Close[index],
-    snapshot.PVAH.Value,
-    pvaToleranceTicks,
-    sc->TickSize);
-
-const bool nearPVAL =
-snapshot.PVAL.Valid &&
-IsNear(
-    sc->Close[index],
-    snapshot.PVAL.Value,
-    pvaToleranceTicks,
-    sc->TickSize);
-
-    const bool wdvaLocked =
-    sc->GetPersistentInt(PK_WDVA_LOCKED) != 0;
-
-const double lockedWDVAH =
-    sc->GetPersistentFloat(PK_LOCKED_WDVAH);
-
-const double lockedWDVAL =
-    sc->GetPersistentFloat(PK_LOCKED_WDVAL);
-
-// =============================================================================
-// AREA DETECTION — PVA / WDVA
-// =============================================================================
-
-const int pvaToleranceTicks =
-    sc->Input[IN_PVA_AREA_TOLERANCE_TICKS].GetInt();
-
-const int wdvaToleranceTicks =
-    sc->Input[IN_WDVA_AREA_TOLERANCE_TICKS].GetInt();
+    sc.Input[IN_WDVA_AREA_TOLERANCE_TICKS].GetInt();
 
 const bool nearPVAH =
     snapshot.PVAH.Valid &&
     IsNear(
-        sc->Close[index],
+        sc.Close[index],
         snapshot.PVAH.Value,
         pvaToleranceTicks,
-        sc->TickSize);
+        sc.TickSize);
 
 const bool nearPVAL =
     snapshot.PVAL.Valid &&
     IsNear(
-        sc->Close[index],
+        sc.Close[index],
         snapshot.PVAL.Value,
         pvaToleranceTicks,
-        sc->TickSize);
+        sc.TickSize);
 
 const bool wdvaLocked =
-    sc->GetPersistentInt(PK_WDVA_LOCKED) != 0;
+    sc.GetPersistentInt(PK_WDVA_LOCKED) != 0;
 
 const double lockedWDVAH =
-    sc->GetPersistentFloat(PK_LOCKED_WDVAH);
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAH);
 
 const double lockedWDVAL =
-    sc->GetPersistentFloat(PK_LOCKED_WDVAL);
+    sc.GetPersistentFloat(PFK_LOCKED_WDVAL);
 
 const bool nearWDVAH =
     wdvaLocked &&
     IsNear(
-        sc->Close[index],
+        sc.Close[index],
         lockedWDVAH,
         wdvaToleranceTicks,
-        sc->TickSize);
+        sc.TickSize);
 
 const bool nearWDVAL =
     wdvaLocked &&
     IsNear(
-        sc->Close[index],
+        sc.Close[index],
         lockedWDVAL,
         wdvaToleranceTicks,
-        sc->TickSize);
+        sc.TickSize);
 
 
 // =============================================================================
@@ -918,10 +850,10 @@ const bool nearWDVAL =
 //
 
 const double last3MSwingHigh =
-    sc->GetPersistentFloat(PFK_LAST_SWING_HIGH);
+    sc.GetPersistentFloat(PFK_LAST_SWING_HIGH);
 
 const double last3MSwingLow =
-    sc->GetPersistentFloat(PFK_LAST_SWING_LOW);
+    sc.GetPersistentFloat(PFK_LAST_SWING_LOW);
 
 const bool valid3MSwingHigh =
     last3MSwingHigh > 0.0;
@@ -931,11 +863,11 @@ const bool valid3MSwingLow =
 
 const bool structureBreakLong =
     valid3MSwingHigh &&
-    sc->High[index] > last3MSwingHigh;
+    sc.High[index] > last3MSwingHigh;
 
 const bool structureBreakShort =
     valid3MSwingLow &&
-    sc->Low[index] < last3MSwingLow;
+    sc.Low[index] < last3MSwingLow;
 
 
 // =============================================================================
@@ -1003,7 +935,7 @@ if (debug)
         wdvaLongStructureBreak ? 1 : 0,
         wdvaShortStructureBreak ? 1 : 0);
 
-    sc->AddMessageToLog(structureMsg, 0);
+    sc.AddMessageToLog(structureMsg, 0);
 }
 
 
@@ -1099,12 +1031,22 @@ SCSFExport scsf_SashiV2Research(SCStudyInterfaceRef sc)
         sc.Input[IN_PVAL_REFERENCE].SetChartStudySubgraphValues(1, 1, 0);
 
         sc.Input[IN_WDVAH_REFERENCE].Name =
-            "Developing WDVAH)";
+            "WDVAH Source (locked once per day)";
         sc.Input[IN_WDVAH_REFERENCE].SetChartStudySubgraphValues(1, 1, 0);
 
         sc.Input[IN_WDVAL_REFERENCE].Name =
-            "Developing WDVAL)";
+            "WDVAL Source (locked once per day)";
         sc.Input[IN_WDVAL_REFERENCE].SetChartStudySubgraphValues(1, 1, 0);
+
+        sc.Input[IN_PVA_AREA_TOLERANCE_TICKS].Name =
+            "PVA Area Tolerance (ticks)";
+        sc.Input[IN_PVA_AREA_TOLERANCE_TICKS].SetInt(12);
+        sc.Input[IN_PVA_AREA_TOLERANCE_TICKS].SetIntLimits(0, 100);
+
+        sc.Input[IN_WDVA_AREA_TOLERANCE_TICKS].Name =
+            "WDVA Area Tolerance (ticks)";
+        sc.Input[IN_WDVA_AREA_TOLERANCE_TICKS].SetInt(12);
+        sc.Input[IN_WDVA_AREA_TOLERANCE_TICKS].SetIntLimits(0, 100);
 
         sc.Input[IN_DEBUG].Name = "Debug Diagnostics";
         sc.Input[IN_DEBUG].SetYesNo(false);
