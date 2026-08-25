@@ -1092,7 +1092,6 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
             tool.Region       = sc.GraphRegion;
             tool.LineNumber   = ACCEPT_DRAWING_BASE_SHIFT_IMBAL + index;
             tool.AddMethod    = UTAM_ADD_OR_ADJUST;
-            tool.DrawIndexOutOfRange = 0;  // no user editing
             SCString label;
             label.Format("FRESH SHIFT -> IMBALANCED\n%s | Rhythm $%.2f | "
                 "Req $%.2f | Bal %.1fm",
@@ -1135,7 +1134,6 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
             tool.Region       = sc.GraphRegion;
             tool.LineNumber   = ACCEPT_DRAWING_BASE_SHIFT_BAL + index;
             tool.AddMethod    = UTAM_ADD_OR_ADJUST;
-            tool.DrawIndexOutOfRange = 0;
             SCString label;
             label.Format("FRESH SHIFT -> BALANCED\n%s | Imbalance %.1fm",
                 refNames && *refNames ? refNames : "NONE",
