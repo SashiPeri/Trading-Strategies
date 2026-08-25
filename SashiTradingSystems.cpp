@@ -88,13 +88,15 @@ enum PersistentKey
     PK_ACCEPT_HUNT_STATE,
     PK_ACCEPT_SHIFT_INDEX,
     PK_ACCEPT_SWING_START_INDEX,
-    PK_ACCEPT_CONFLICT_LOGGED
+    PK_ACCEPT_CONFLICT_LOGGED,
+    PK_ACCEPT_AREA_CODE
 };
 
 // Deterministic drawing LineNumber bases (Shift Audit layer).
 // Shift bar index + base keeps every marker unique and recalculation-safe.
 #define ACCEPT_DRAWING_BASE_SHIFT_IMBAL  100000
 #define ACCEPT_DRAWING_BASE_SHIFT_BAL    200000
+#define ACCEPT_DRAWING_BASE_STATUS       300000
 
 // =============================================================================
 // SUBGRAPH INDEX ENUMERATION (Acceptance Engine research markers)
@@ -130,7 +132,10 @@ enum FloatPersistentKey
     PFK_ACCEPT_IMB_SWING_REF_TS,
     PFK_ACCEPT_REQ_IMB_SWING,
     PFK_ACCEPT_REQ_PULLBACK,
-    PFK_ACCEPT_REQ_IMB_TIME
+    PFK_ACCEPT_REQ_IMB_TIME,
+    // Hysteresis: previous balanced swing high/low (for 12-tick gate)
+    PFK_ACCEPT_PREV_SWING_HIGH,
+    PFK_ACCEPT_PREV_SWING_LOW
 };
 
 // =============================================================================
@@ -224,7 +229,7 @@ struct AcceptanceMetrics
     SCString AcceptanceStatus;
     AcceptanceMetrics() : Accepted(false)
     {
-        AcceptanceStatus = "UNRESOLVED: MarketStateEngine acceptance rule not yet defined.";
+        AcceptanceStatus = "NO STATE";
     }
 };
 
@@ -428,6 +433,7 @@ static void ResetDailyState(SCStudyInterfaceRef sc, int tradingDay)
     sc.GetPersistentInt(PK_ACCEPT_SHIFT_INDEX)          = -1;
     sc.GetPersistentInt(PK_ACCEPT_SWING_START_INDEX)    = -1;
     sc.GetPersistentInt(PK_ACCEPT_CONFLICT_LOGGED)      = 0;
+    sc.GetPersistentInt(PK_ACCEPT_AREA_CODE)            = 0;
     sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_HIGH)    = 0.0f;
     sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_LOW)     = 0.0f;
     sc.GetPersistentFloat(PFK_ACCEPT_BAL_RHYTHM)        = 0.0f;
@@ -437,6 +443,8 @@ static void ResetDailyState(SCStudyInterfaceRef sc, int tradingDay)
     sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_SWING)     = 0.0f;
     sc.GetPersistentFloat(PFK_ACCEPT_REQ_PULLBACK)      = 0.0f;
     sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_TIME)      = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_PREV_SWING_HIGH)   = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_PREV_SWING_LOW)    = 0.0f;
     sc.GetPersistentFloat(PFK_LOCKED_WDVAH)           = 0.0f;
     sc.GetPersistentFloat(PFK_LOCKED_WDVAL)           = 0.0f;
     sc.GetPersistentFloat(PFK_LAST_SWING_HIGH)        = 0.0f;
@@ -613,17 +621,85 @@ static MarketStructureContext RunMarketStructureEngine(SCStudyInterfaceRef sc,
     return context;
 }
 
+// Area code mapping for the chart-top status display. insideNames stores
+// the static label literals passed to ConsiderAcceptArea.
+static int AreaCodeFromName(const char* name)
+{
+    if (std::strcmp(name, "PVAH")  == 0) return 1;
+    if (std::strcmp(name, "PVAL")  == 0) return 2;
+    if (std::strcmp(name, "WDVAH") == 0) return 3;
+    if (std::strcmp(name, "WDVAL") == 0) return 4;
+    return 0;
+}
+
+static const char* AreaCodeName(int code)
+{
+    switch (code)
+    {
+        case 1: return "PVAH";
+        case 2: return "PVAL";
+        case 3: return "WDVAH";
+        case 4: return "WDVAL";
+        default: return "";
+    }
+}
+
 // =============================================================================
-// MODULE: MARKET STATE ENGINE — UNRESOLVED
+// MODULE: MARKET STATE ENGINE
+// Reads the Acceptance Engine's persistent state and drives the chart-top
+// status display ("BALANCED — WDVAH" / "IMBALANCED" / "NO STATE").
 // =============================================================================
 static AcceptanceMetrics RunMarketStateEngine(SCStudyInterfaceRef sc,
-    const SCDateTime& /*timestamp*/,
-    const MarketStructureContext& /*structure*/,
-    bool debug)
+    int index, bool debug)
 {
+    const int state    = sc.GetPersistentInt(PK_ACCEPT_MARKET_STATE);
+    const int areaCode = sc.GetPersistentInt(PK_ACCEPT_AREA_CODE);
+
     AcceptanceMetrics metrics;
-    Debug(sc, debug,
-        "V2 STATE: UNRESOLVED — MarketStateEngine gate blocked; acceptance rule not defined.");
+    metrics.Accepted = (state == ACCEPT_STATE_BALANCED);
+
+    SCString label;
+    if (state == ACCEPT_STATE_BALANCED && areaCode > 0)
+        label.Format("BALANCED - %s", AreaCodeName(areaCode));
+    else if (state == ACCEPT_STATE_BALANCED)
+        label.Format("BALANCED");
+    else if (state == ACCEPT_STATE_IMBALANCED)
+        label.Format("IMBALANCED");
+    else
+        label.Format("NO STATE");
+
+    metrics.AcceptanceStatus = label;
+
+    // Anchor the status text to the recent high so it sits at the top of
+    // the visible chart. Single fixed LineNumber keeps one drawing.
+    float top = sc.High[index];
+    for (int back = 1; back <= index && back <= 50; ++back)
+    {
+        if (sc.High[index - back] > top)
+            top = sc.High[index - back];
+    }
+
+    s_UseTool tool;
+    tool.DrawingType = DRAWING_TEXT;
+    tool.BeginIndex  = index;
+    tool.BeginValue  = top + 8.0f * sc.TickSize;
+    tool.Region      = sc.GraphRegion;
+    tool.LineNumber  = ACCEPT_DRAWING_BASE_STATUS;
+    tool.AddMethod   = UTAM_ADD_OR_ADJUST;
+    tool.Color       = (state == ACCEPT_STATE_BALANCED)
+                       ? RGB(0, 170, 0) : RGB(220, 60, 60);
+    tool.FontSize    = 12;
+    tool.FontBold    = 1;
+    tool.Text        = label;
+    sc.UseTool(tool);
+
+    if (debug)
+    {
+        SCString msg;
+        msg.Format("V2 STATE: %s (accepted=%d)",
+            label.GetChars(), metrics.Accepted ? 1 : 0);
+        sc.AddMessageToLog(msg, 0);
+    }
     return metrics;
 }
 
@@ -811,8 +887,10 @@ static void LogDataCheck(SCStudyInterfaceRef sc, int index, bool debug)
     const ReferenceDiagnostic sg2D   = DiagnoseReference(sc, sc.Input[IN_SWING_LOW_REFERENCE],   t);
     const ReferenceDiagnostic wdvahD = DiagnoseReference(sc, sc.Input[IN_WDVAH_REFERENCE],       t);
     const ReferenceDiagnostic wdvalD = DiagnoseReference(sc, sc.Input[IN_WDVAL_REFERENCE],       t);
+    const ReferenceDiagnostic pvahD  = DiagnoseReference(sc, sc.Input[IN_PVAH_REFERENCE],        t);
+    const ReferenceDiagnostic pvalD  = DiagnoseReference(sc, sc.Input[IN_PVAL_REFERENCE],        t);
     SCString msg;
-    msg.Format("V2 DATA CHECK: time=%s %s %s %s %s %s %s %s %s",
+    msg.Format("V2 DATA CHECK: time=%s %s %s %s %s %s %s %s %s %s %s",
         sc.FormatDateTimeMS(t).GetChars(),
         FormatReferenceDiagnostic("CD",      cdD).GetChars(),
         FormatReferenceDiagnostic("CD_PREV", prevD).GetChars(),
@@ -821,7 +899,9 @@ static void LogDataCheck(SCStudyInterfaceRef sc, int index, bool debug)
         FormatReferenceDiagnostic("3M_SG1",  sg1D).GetChars(),
         FormatReferenceDiagnostic("3M_SG2",  sg2D).GetChars(),
         FormatReferenceDiagnostic("WDVAH",   wdvahD).GetChars(),
-        FormatReferenceDiagnostic("WDVAL",   wdvalD).GetChars());
+        FormatReferenceDiagnostic("WDVAL",   wdvalD).GetChars(),
+        FormatReferenceDiagnostic("PVAH",    pvahD).GetChars(),
+        FormatReferenceDiagnostic("PVAL",    pvalD).GetChars());
     sc.AddMessageToLog(msg, 0);
 }
 
@@ -970,6 +1050,12 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
     int& huntState       = sc.GetPersistentInt(PK_ACCEPT_HUNT_STATE);
     int& shiftIndex      = sc.GetPersistentInt(PK_ACCEPT_SHIFT_INDEX);
     int& swingStartIndex = sc.GetPersistentInt(PK_ACCEPT_SWING_START_INDEX);
+    int& areaCode        = sc.GetPersistentInt(PK_ACCEPT_AREA_CODE);
+
+    if (observedState == ACCEPT_STATE_BALANCED && info.insideAny)
+        areaCode = AreaCodeFromName(info.insideNames);
+    else if (observedState == ACCEPT_STATE_IMBALANCED)
+        areaCode = 0;
 
     float& balSwingHigh  = sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_HIGH);
     float& balSwingLow   = sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_LOW);
@@ -985,6 +1071,10 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
     const float swingHigh = sc.GetPersistentFloat(PFK_LAST_SWING_HIGH);
     const float swingLow  = sc.GetPersistentFloat(PFK_LAST_SWING_LOW);
 
+    // Previous balanced swing high/low (for hysteresis / 12-tick gate)
+    float& prevSwingHigh = sc.GetPersistentFloat(PFK_ACCEPT_PREV_SWING_HIGH);
+    float& prevSwingLow  = sc.GetPersistentFloat(PFK_ACCEPT_PREV_SWING_LOW);
+
     // ---- Balanced-state rhythm tracking (§6, §7)
     if (observedState == ACCEPT_STATE_BALANCED)
     {
@@ -995,7 +1085,8 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
                 balRhythm   = swingHigh - balSwingLow;
                 balDuration = balRhythm;  // placeholder; duration set below
             }
-            balSwingHigh = swingHigh;
+            prevSwingHigh = balSwingHigh;  // archive prior
+            balSwingHigh  = swingHigh;
         }
         if (swingLow != 0.0f && swingLow != balSwingLow)
         {
@@ -1003,7 +1094,8 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
             {
                 balRhythm   = balSwingHigh - swingLow;
             }
-            balSwingLow = swingLow;
+            prevSwingLow = balSwingLow;  // archive prior
+            balSwingLow  = swingLow;
         }
     }
 
@@ -1049,6 +1141,32 @@ static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
         const float pullbackThresh= sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].GetFloat()/ 100.0f;
         const float timeMult      = sc.Input[IN_IMBALANCE_TIME_MULTIPLIER].GetFloat();
         const int   barSeconds    = sc.SecondsPerBar;
+
+        // Hysteresis: suppress small-swing noise (less than 12 ticks ≈ $3).
+        // If the balanced rhythm is below 12 ticks, require the excursion
+        // itself to exceed 12 ticks before classifying as IMBALANCED.
+        const float minExcursion = 12.0f * tickSize;
+        const float prevSwingRange =
+            (prevSwingHigh != 0.0f && prevSwingLow != 0.0f)
+                ? prevSwingHigh - prevSwingLow : 0.0f;
+        const bool smallSwing = prevSwingRange < minExcursion;
+        if (smallSwing && balToImbal)
+        {
+            const float excursion = direction > 0
+                ? price - prevSwingHigh : prevSwingLow - price;
+            if (excursion < minExcursion)
+            {
+                SCString msg;
+                msg.Format("V2 HYSTERESIS: time=%s price=%f — "
+                    "swing %f < 12 ticks; excursion %f < 12 ticks; "
+                    "state not flipped.",
+                    sc.FormatDateTimeMS(timestamp).GetChars(), price,
+                    prevSwingRange, excursion);
+                sc.AddMessageToLog(msg, 0);
+                shiftIndex  = index;
+                return;  // suppress the shift; hold current market state
+            }
+        }
 
 
         // Duration in seconds from the balanced swing anchor.
@@ -1485,8 +1603,8 @@ if (debug)
 const MarketStructureContext structure =
     RunMarketStructureEngine(sc, timestamp, debug);
     const AcceptanceMetrics acceptance =
-        RunMarketStateEngine(sc, timestamp, structure, debug);
-    (void)acceptance;  // UNRESOLVED — not gating OR engine yet per V2 spec
+        RunMarketStateEngine(sc, index, debug);
+    (void)acceptance;  // status display only — not gating OR engine per V2 spec
 
     RunOpenRangeEngine(sc, index, timestamp, snapshot, structure, debug);
     }
