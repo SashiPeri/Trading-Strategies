@@ -72,13 +72,17 @@ it changes.
 
 ## Known open items (not bugs)
 
-- `RunMarketStateEngine` — UNRESOLVED acceptance rule; currently gates nothing.
-- OR engine's WDVA/PVA co-qualification stubs (`wdvaGate=UNRESOLVED`) — intentionally
-  untouched; open for a future phase.
-- No persistent "trade-eligible locked setup" flag yet — structure-break
-  results are log-only.
-- No conflict arbitration when long and short structure breaks occur on the
-  same bar.
+- `RunMarketStateEngine` — still the UNRESOLVED placeholder; gates nothing.
+- `PK_LONG_SETUP_LOCKED` / `PK_SHORT_SETUP_LOCKED` persist the qualified
+  setup after a 3-minute structure break near a PVA/WDVA area; reset daily,
+  never flip intraday. Same-bar long+short qualification logs a CONFLICT and
+  locks neither. OR engine gates on these via `setupGateLong/Short`.
+- Acceptance Engine (`RunAcceptanceEngine`) implemented: BALANCED/IMBALANCED
+  persistent state, fresh-shift markers (diamonds), rhythm/duration tracking,
+  configurable 60%/60%/2.0 thresholds, price/time/pullback acceptance,
+  HUNTING state, conflict diagnostics, 8 research subgraphs. MDVA/QDVA/YDVA
+  inputs exist as placeholders (unwired). Real sierrachart.h required for
+  subgraphs; stub-compile only verifies syntax.
 - 09:25 WDVA lock time is hard-coded — candidate for an input.
 
 ## Edit etiquette for this repo

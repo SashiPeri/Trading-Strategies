@@ -43,7 +43,16 @@ enum InputIndex
     IN_WDVAL_REFERENCE,             // 17
     IN_PVA_AREA_TOLERANCE_TICKS,    // 18
     IN_WDVA_AREA_TOLERANCE_TICKS,   // 19
-    IN_DEBUG                        // 20
+    IN_DEBUG,                       // 20
+    IN_MDVAH_REFERENCE,             // 21 placeholder
+    IN_MDVAL_REFERENCE,             // 22 placeholder
+    IN_QDVAH_REFERENCE,             // 23 placeholder
+    IN_QDVAL_REFERENCE,             // 24 placeholder
+    IN_YDVAH_REFERENCE,             // 25 placeholder
+    IN_YDVAL_REFERENCE,             // 26 placeholder
+    IN_IMBALANCE_RHYTHM_THRESHOLD,  // 27 price acceptance threshold (%)
+    IN_IMBALANCE_PULLBACK_THRESHOLD,// 28 pullback acceptance threshold (%)
+    IN_IMBALANCE_TIME_MULTIPLIER    // 29 time acceptance multiplier
 };
 
 // =============================================================================
@@ -70,7 +79,36 @@ enum PersistentKey
     PK_TREND_DIRECTION,
     PK_OR_READY_LOGGED,
     PK_WDVA_SIGNAL_LOGGED,
-    PK_WDVA_LOCKED
+    PK_WDVA_LOCKED,
+    PK_LONG_SETUP_LOCKED,
+    PK_SHORT_SETUP_LOCKED,
+    PK_SETUP_CONFLICT_LOGGED,
+    // Acceptance Engine state
+    PK_ACCEPT_MARKET_STATE,
+    PK_ACCEPT_HUNT_STATE,
+    PK_ACCEPT_SHIFT_INDEX,
+    PK_ACCEPT_SWING_START_INDEX,
+    PK_ACCEPT_CONFLICT_LOGGED
+};
+
+// Deterministic drawing LineNumber bases (Shift Audit layer).
+// Shift bar index + base keeps every marker unique and recalculation-safe.
+#define ACCEPT_DRAWING_BASE_SHIFT_IMBAL  100000
+#define ACCEPT_DRAWING_BASE_SHIFT_BAL    200000
+
+// =============================================================================
+// SUBGRAPH INDEX ENUMERATION (Acceptance Engine research markers)
+// =============================================================================
+enum SubgraphIndex
+{
+    SG_SHIFT_BAL_TO_IMBAL,   // fresh BALANCED -> IMBALANCED marker
+    SG_SHIFT_IMBAL_TO_BAL,   // fresh IMBALANCED -> BALANCED marker
+    SG_PRICE_ACCEPT,         // price acceptance marker
+    SG_TIME_ACCEPT,          // time acceptance marker
+    SG_MARKET_STATE,         // 1=BALANCED 2=IMBALANCED
+    SG_HUNT_STATE,           // 0=NOT_HUNTING 1=HUNTING_IMBALANCE 2=HUNTING_BALANCE
+    SG_STATE_BAL_TO_IMBAL,   // persistent state line, shifted side
+    SG_STATE_IMBAL_TO_BAL    // persistent state line, rebalance side
 };
 
 enum FloatPersistentKey
@@ -82,7 +120,17 @@ enum FloatPersistentKey
     PFK_PROTECTED_HL,
     PFK_PROTECTED_LH,
     PFK_LOCKED_WDVAH,
-    PFK_LOCKED_WDVAL
+    PFK_LOCKED_WDVAL,
+    // Acceptance Engine floats
+    PFK_ACCEPT_BAL_SWING_HIGH,
+    PFK_ACCEPT_BAL_SWING_LOW,
+    PFK_ACCEPT_BAL_RHYTHM,
+    PFK_ACCEPT_BAL_DURATION,
+    PFK_ACCEPT_IMB_SWING_REF,
+    PFK_ACCEPT_IMB_SWING_REF_TS,
+    PFK_ACCEPT_REQ_IMB_SWING,
+    PFK_ACCEPT_REQ_PULLBACK,
+    PFK_ACCEPT_REQ_IMB_TIME
 };
 
 // =============================================================================
@@ -101,6 +149,29 @@ enum SwingClass
 // =============================================================================
 // DATA STRUCTURES
 // =============================================================================
+
+// =============================================================================
+// ACCEPTANCE ENGINE STATE ENUMS
+// =============================================================================
+enum AcceptMarketState
+{
+    ACCEPT_STATE_NONE      = 0,
+    ACCEPT_STATE_BALANCED  = 1,
+    ACCEPT_STATE_IMBALANCED = 2
+};
+
+enum AcceptHuntState
+{
+    ACCEPT_NOT_HUNTING       = 0,
+    ACCEPT_HUNTING_IMBALANCE = 1,
+    ACCEPT_HUNTING_BALANCE   = 2
+};
+
+// MarketState classification by area excursion (research definition):
+// BALANCED — close is inside one contextual area (or no area data yet).
+// IMBALANCED — close is outside every configured contextual area.
+// Excursion direction: below all areas = -1, above all areas = +1.
+// Areas: PVA/WDVA (existing) + MDVA/QDVA/YDVA (placeholder inputs, unwired).
 
 struct TimedValue
 {
@@ -121,6 +192,13 @@ struct Snapshot
     TimedValue WDVAL;
     TimedValue PVAH;
     TimedValue PVAL;
+    // Placeholder contextual areas (inputs exist; wiring deferred)
+    TimedValue MDVAH;
+    TimedValue MDVAL;
+    TimedValue QDVAH;
+    TimedValue QDVAL;
+    TimedValue YDVAH;
+    TimedValue YDVAL;
 };
 
 struct MarketStructureContext
@@ -342,6 +420,23 @@ static void ResetDailyState(SCStudyInterfaceRef sc, int tradingDay)
     sc.GetPersistentInt(PK_OR_READY_LOGGED)        = 0;
     sc.GetPersistentInt(PK_WDVA_SIGNAL_LOGGED)     = 0;
     sc.GetPersistentInt(PK_WDVA_LOCKED)            = 0;
+    sc.GetPersistentInt(PK_LONG_SETUP_LOCKED)      = 0;
+    sc.GetPersistentInt(PK_SHORT_SETUP_LOCKED)     = 0;
+    sc.GetPersistentInt(PK_SETUP_CONFLICT_LOGGED)  = 0;
+    sc.GetPersistentInt(PK_ACCEPT_MARKET_STATE)         = ACCEPT_STATE_NONE;
+    sc.GetPersistentInt(PK_ACCEPT_HUNT_STATE)           = ACCEPT_NOT_HUNTING;
+    sc.GetPersistentInt(PK_ACCEPT_SHIFT_INDEX)          = -1;
+    sc.GetPersistentInt(PK_ACCEPT_SWING_START_INDEX)    = -1;
+    sc.GetPersistentInt(PK_ACCEPT_CONFLICT_LOGGED)      = 0;
+    sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_HIGH)    = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_LOW)     = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_BAL_RHYTHM)        = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_BAL_DURATION)      = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_IMB_SWING_REF)     = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_IMB_SWING_REF_TS)  = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_SWING)     = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_REQ_PULLBACK)      = 0.0f;
+    sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_TIME)      = 0.0f;
     sc.GetPersistentFloat(PFK_LOCKED_WDVAH)           = 0.0f;
     sc.GetPersistentFloat(PFK_LOCKED_WDVAL)           = 0.0f;
     sc.GetPersistentFloat(PFK_LAST_SWING_HIGH)        = 0.0f;
@@ -633,18 +728,39 @@ static void RunOpenRangeEngine(SCStudyInterfaceRef sc, int index,
     const bool shortValid = sc.GetPersistentInt(PK_SHORT_INVALID)          == 0
                          && sc.GetPersistentInt(PK_SHORT_CANDIDATE_LOGGED) == 0;
 
-    // WDVA co-qualification: UNRESOLVED — gate permanently blocked
-    const bool wdvaLong  = false;
-    const bool wdvaShort = false;
+    // Setup qualification gate: persistent structure-break locks.
+    // The lock is a QUALIFICATION GATE, not an entry trigger.
+    const int longSetupLocked  = sc.GetPersistentInt(PK_LONG_SETUP_LOCKED);
+    const int shortSetupLocked = sc.GetPersistentInt(PK_SHORT_SETUP_LOCKED);
 
-    const bool longCand  = longPullback  && longCD  && structure.TrendDirection > 0 && longValid;
-    const bool shortCand = shortPullback && shortCD && structure.TrendDirection < 0 && shortValid;
+    // Defensive: both locks set is impossible by construction — if it ever
+    // happens, qualify neither direction and log once per day.
+    const bool setupConflict =
+        longSetupLocked != 0 && shortSetupLocked != 0;
+    if (setupConflict && sc.GetPersistentInt(PK_SETUP_CONFLICT_LOGGED) == 0)
+    {
+        sc.GetPersistentInt(PK_SETUP_CONFLICT_LOGGED) = 1;
+        SCString msg;
+        msg.Format("V2 OR SETUP CONFLICT: time=%s price=%f — "
+            "long and short setup locks both set; neither direction qualifies.",
+            sc.FormatDateTimeMS(timestamp).GetChars(), price);
+        sc.AddMessageToLog(msg, 0);
+    }
+
+    const bool setupGateLong  = !setupConflict && longSetupLocked  != 0;
+    const bool setupGateShort = !setupConflict && shortSetupLocked != 0;
+
+    const bool longCand  = longPullback  && longCD  && structure.TrendDirection > 0
+        && longValid  && setupGateLong;
+    const bool shortCand = shortPullback && shortCD && structure.TrendDirection < 0
+        && shortValid && setupGateShort;
 
     SCString evalMsg;
     evalMsg.Format(
         "V2 OR EVAL: time=%s ORH=%f ORL=%f px=%f CD=%f pCD=%f slope=%f "
         "mode=%s lCD=%d sCD=%d trend=%d hCls=%s lCls=%s "
-        "lAttempts=%d sAttempts=%d lCand=%d sCand=%d wdvaGate=UNRESOLVED",
+        "lAttempts=%d sAttempts=%d lCand=%d sCand=%d "
+        "lSetup=%d sSetup=%d setupGate=%s",
         sc.FormatDateTimeMS(timestamp).GetChars(),
         snapshot.ORHigh.Value, snapshot.ORLow.Value, price,
         snapshot.CD.Value, snapshot.PreviousCD.Value, slope,
@@ -654,23 +770,26 @@ static void RunOpenRangeEngine(SCStudyInterfaceRef sc, int index,
         SwingClassName(structure.LastSwingLowClass),
         sc.GetPersistentInt(PK_LONG_ATTEMPTS),
         sc.GetPersistentInt(PK_SHORT_ATTEMPTS),
-        longCand ? 1 : 0, shortCand ? 1 : 0);
+        longCand ? 1 : 0, shortCand ? 1 : 0,
+        longSetupLocked, shortSetupLocked,
+        setupConflict ? "CONFLICT"
+            : (setupGateLong ? "LONG" : (setupGateShort ? "SHORT" : "NONE")));
     Debug(sc, debug, evalMsg);
 
-    if (longCand && !wdvaLong)
+    if (longCand)
     {
         sc.GetPersistentInt(PK_LONG_CANDIDATE_LOGGED) = 1;
         SCString msg;
-        msg.Format("V2 OR CANDIDATE LONG [BLOCKED wdvaGate=UNRESOLVED]: "
+        msg.Format("V2 OR CANDIDATE LONG [setupGate=LONG]: "
             "price=%f ORH=%f CD=%f trend=%d",
             price, snapshot.ORHigh.Value, snapshot.CD.Value, structure.TrendDirection);
         sc.AddMessageToLog(msg, 0);
     }
-    else if (shortCand && !wdvaShort)
+    else if (shortCand)
     {
         sc.GetPersistentInt(PK_SHORT_CANDIDATE_LOGGED) = 1;
         SCString msg;
-        msg.Format("V2 OR CANDIDATE SHORT [BLOCKED wdvaGate=UNRESOLVED]: "
+        msg.Format("V2 OR CANDIDATE SHORT [setupGate=SHORT]: "
             "price=%f ORL=%f CD=%f trend=%d",
             price, snapshot.ORLow.Value, snapshot.CD.Value, structure.TrendDirection);
         sc.AddMessageToLog(msg, 0);
@@ -749,6 +868,366 @@ static void RunWdvaLockEngine(
         sc.AddMessageToLog(msg, 0);
     }
 }
+// =============================================================================
+// MODULE: ACCEPTANCE / MARKET CONDITION ENGINE (research only)
+// =============================================================================
+//
+// State classification (research definition, §2):
+//   BALANCED   — close is inside one contextual area (PVA / locked WDVA),
+//                or no area data exists yet.
+//   IMBALANCED — close is outside every configured contextual area.
+//   Direction  — below all areas = -1, above all areas = +1.
+//   MDVA/QDVA/YDVA inputs exist as placeholders but are not yet wired.
+//
+// Fresh shifts are persistent, non-repainting events (§3, §19). Swing
+// tracking uses confirmed 3-minute pivots only (§18): the persistent
+// PFK_LAST_SWING_* values are read before RunMarketStructureEngine updates
+// them, so nothing about the current bar's swing confirmation is used.
+//
+// Reference-level reporting preserves all involved areas (§5).
+
+struct AcceptAreaInfo
+{
+    bool        anyConfigured;
+    bool        insideAny;
+    const char* insideNames;
+    float       nearestAbove;
+    const char* aboveNames;
+    float       nearestBelow;
+    const char* belowNames;
+    AcceptAreaInfo()
+        : anyConfigured(false), insideAny(false), insideNames("")
+        , nearestAbove(0.0f), aboveNames("")
+        , nearestBelow(0.0f), belowNames("") {}
+};
+
+static void ConsiderAcceptArea(AcceptAreaInfo& info, const char* name,
+    bool valid, float level, float price, float tolerance)
+{
+    if (!valid || level == 0.0f)
+        return;
+    info.anyConfigured = true;
+    if (std::fabs(price - level) <= tolerance)
+    {
+        info.insideAny = true;
+        info.insideNames = name;  // last area containing price (closest wins)
+    }
+    else if (price > level)
+    {
+        if (info.nearestBelow == 0.0f || level > info.nearestBelow)
+        { info.nearestBelow = level; info.belowNames = name; }
+        else if (level == info.nearestBelow && *info.belowNames)
+        {
+            static char buf[64];
+            std::snprintf(buf, sizeof(buf), "%s+%s", info.belowNames, name);
+            info.belowNames = buf;
+        }
+    }
+    else
+    {
+        if (info.nearestAbove == 0.0f || level < info.nearestAbove)
+        { info.nearestAbove = level; info.aboveNames = name; }
+        else if (level == info.nearestAbove && *info.aboveNames)
+        {
+            static char buf[64];
+            std::snprintf(buf, sizeof(buf), "%s+%s", info.aboveNames, name);
+            info.aboveNames = buf;
+        }
+    }
+}
+
+static void RunAcceptanceEngine(SCStudyInterfaceRef sc, int index,
+    const SCDateTime& timestamp, const Snapshot& snapshot, bool debug)
+{
+    const float price = sc.Close[index];
+
+    // ---- Area interaction (existing IsNear semantics, existing tolerances)
+    const float pvaTol  = sc.Input[IN_PVA_AREA_TOLERANCE_TICKS].GetInt()  * sc.TickSize;
+    const float wdvaTol = sc.Input[IN_WDVA_AREA_TOLERANCE_TICKS].GetInt() * sc.TickSize;
+
+    const bool wdvaLocked   = sc.GetPersistentInt(PK_WDVA_LOCKED) != 0;
+    const float lockedWDVAH = sc.GetPersistentFloat(PFK_LOCKED_WDVAH);
+    const float lockedWDVAL = sc.GetPersistentFloat(PFK_LOCKED_WDVAL);
+
+    AcceptAreaInfo info;
+    ConsiderAcceptArea(info, "PVAH", snapshot.PVAH.Valid, snapshot.PVAH.Value, price, pvaTol);
+    ConsiderAcceptArea(info, "PVAL", snapshot.PVAL.Valid, snapshot.PVAL.Value, price, pvaTol);
+    ConsiderAcceptArea(info, "WDVAH", wdvaLocked, lockedWDVAH, price, wdvaTol);
+    ConsiderAcceptArea(info, "WDVAL", wdvaLocked, lockedWDVAL, price, wdvaTol);
+    // MDVA/QDVA/YDVA: placeholder inputs; ConsiderAcceptArea calls deferred
+    // until the user wires the study references.
+
+    // ---- Classify current bar
+    int observedState = ACCEPT_STATE_IMBALANCED;
+    int direction     = 0;
+    if (!info.anyConfigured || info.insideAny)
+        observedState = ACCEPT_STATE_BALANCED;
+    else
+        direction = (info.nearestBelow != 0.0f) ? 1 : -1;
+
+    // ---- Persistent state
+    int& marketState     = sc.GetPersistentInt(PK_ACCEPT_MARKET_STATE);
+    int& huntState       = sc.GetPersistentInt(PK_ACCEPT_HUNT_STATE);
+    int& shiftIndex      = sc.GetPersistentInt(PK_ACCEPT_SHIFT_INDEX);
+    int& swingStartIndex = sc.GetPersistentInt(PK_ACCEPT_SWING_START_INDEX);
+
+    float& balSwingHigh  = sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_HIGH);
+    float& balSwingLow   = sc.GetPersistentFloat(PFK_ACCEPT_BAL_SWING_LOW);
+    float& balRhythm     = sc.GetPersistentFloat(PFK_ACCEPT_BAL_RHYTHM);
+    float& balDuration   = sc.GetPersistentFloat(PFK_ACCEPT_BAL_DURATION);
+    float& imbSwingRef   = sc.GetPersistentFloat(PFK_ACCEPT_IMB_SWING_REF);
+    float& imbSwingRefTs = sc.GetPersistentFloat(PFK_ACCEPT_IMB_SWING_REF_TS);
+    float& reqImbSwing   = sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_SWING);
+    float& reqPullback   = sc.GetPersistentFloat(PFK_ACCEPT_REQ_PULLBACK);
+    float& reqImbTime    = sc.GetPersistentFloat(PFK_ACCEPT_REQ_IMB_TIME);
+
+    // Confirmed 3-minute swings (pre-update persistent values — no lookahead)
+    const float swingHigh = sc.GetPersistentFloat(PFK_LAST_SWING_HIGH);
+    const float swingLow  = sc.GetPersistentFloat(PFK_LAST_SWING_LOW);
+
+    // ---- Balanced-state rhythm tracking (§6, §7)
+    if (observedState == ACCEPT_STATE_BALANCED)
+    {
+        if (swingHigh != 0.0f && swingHigh != balSwingHigh)
+        {
+            if (balSwingLow != 0.0f)
+            {
+                balRhythm   = swingHigh - balSwingLow;
+                balDuration = balRhythm;  // placeholder; duration set below
+            }
+            balSwingHigh = swingHigh;
+        }
+        if (swingLow != 0.0f && swingLow != balSwingLow)
+        {
+            if (balSwingHigh != 0.0f)
+            {
+                balRhythm   = balSwingHigh - swingLow;
+            }
+            balSwingLow = swingLow;
+        }
+    }
+
+    // ---- Transition detection
+    const bool freshShift = marketState != ACCEPT_STATE_NONE
+        && marketState != observedState;
+
+    if (marketState == ACCEPT_STATE_NONE)
+    {
+        // Seed initial state without generating a shift event.
+        marketState = observedState;
+        shiftIndex  = index;
+    }
+    else if (freshShift)
+    {
+        const bool balToImbal =
+            marketState == ACCEPT_STATE_BALANCED
+            && observedState == ACCEPT_STATE_IMBALANCED;
+        const bool imbalToBal =
+            marketState == ACCEPT_STATE_IMBALANCED
+            && observedState == ACCEPT_STATE_BALANCED;
+
+        // Conflict: ambiguous direction evidence on the same bar (§21).
+        const bool directionalConflict =
+            balToImbal && info.nearestAbove != 0.0f && info.nearestBelow != 0.0f;
+
+        if (directionalConflict
+            && sc.GetPersistentInt(PK_ACCEPT_CONFLICT_LOGGED) == 0)
+        {
+            sc.GetPersistentInt(PK_ACCEPT_CONFLICT_LOGGED) = 1;
+            SCString msg;
+            msg.Format("V2 CONDITION CONFLICT: time=%s price=%f — "
+                "areas both above and below on BALANCED->IMBALANCED bar; "
+                "no directional hunting state set.",
+                sc.FormatDateTimeMS(timestamp).GetChars(), price);
+            sc.AddMessageToLog(msg, 0);
+        }
+
+        // Rhythm / duration metadata at the shift
+        const float tickSize      = sc.TickSize > 0.0f ? sc.TickSize : 1.0f;
+        const float rhythmTicks   = balRhythm / tickSize;
+        const float rhythmThresh  = sc.Input[IN_IMBALANCE_RHYTHM_THRESHOLD].GetFloat()  / 100.0f;
+        const float pullbackThresh= sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].GetFloat()/ 100.0f;
+        const float timeMult      = sc.Input[IN_IMBALANCE_TIME_MULTIPLIER].GetFloat();
+        const int   barSeconds    = sc.SecondsPerBar;
+
+
+        // Duration in seconds from the balanced swing anchor.
+        // swingStartIndex anchors the first pivot bar of the current rhythm.
+        if (swingStartIndex < 0)
+            swingStartIndex = index;
+        const float durationSec =
+            (float)(index - swingStartIndex) * (float)barSeconds;
+        balDuration = durationSec > 0.0f ? durationSec : (float)barSeconds;
+
+        reqImbSwing = balRhythm * rhythmThresh;
+        reqPullback = balRhythm * pullbackThresh;
+        reqImbTime  = balDuration * timeMult;
+
+        // Reference level: all involved areas (§5)
+        const char* refNames = info.insideAny ? info.insideNames
+            : (direction > 0 ? info.belowNames : info.aboveNames);
+
+        // Marker placement (documented): diamond above bar high for a fresh
+        // BALANCED->IMBALANCED shift, below bar low for IMBALANCED->BALANCED.
+        // Offset = 4 ticks so markers never touch the bar.
+        const float offset = 4.0f * tickSize;
+
+        if (balToImbal)
+        {
+            sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL][index]  = sc.High[index] + offset;
+            sc.Subgraph[SG_STATE_BAL_TO_IMBAL][index]  = (float)ACCEPT_STATE_IMBALANCED;
+            sc.Subgraph[SG_STATE_IMBAL_TO_BAL][index]  = 0.0f;
+
+            if (!directionalConflict)
+                huntState = ACCEPT_HUNTING_IMBALANCE;
+
+            imbSwingRef   = price;
+            imbSwingRefTs = (float)timestamp.GetAsDouble();
+
+            // Persistent audit text drawing (unique LineNumber per bar).
+            s_UseTool tool;
+            tool.DrawingType  = DRAWING_TEXT;
+            tool.BeginIndex   = index;
+            tool.BeginValue   = sc.High[index] + offset;
+            tool.Region       = sc.GraphRegion;
+            tool.LineNumber   = ACCEPT_DRAWING_BASE_SHIFT_IMBAL + index;
+            tool.AddMethod    = UTAM_ADD_OR_ADJUST;
+            tool.DrawIndexOutOfRange = 0;  // no user editing
+            SCString label;
+            label.Format("FRESH SHIFT -> IMBALANCED\n%s | Rhythm $%.2f | "
+                "Req $%.2f | Bal %.1fm",
+                refNames && *refNames ? refNames : "NONE",
+                balRhythm, reqImbSwing, balDuration / 60.0f);
+            tool.Text = label;
+            sc.UseTool(tool);
+
+            SCString msg;
+            msg.Format("V2 FRESH CONDITION SHIFT: BALANCED -> IMBALANCED "
+                "time=%s price=%f dir=%d reference=%s "
+                "rhythm=%f (%f ticks) rhythmDuration=%f sec "
+                "priceThreshold=%d%% requiredSwing=%f "
+                "pullbackThreshold=%d%% requiredPullback=%f "
+                "timeMultiplier=%f requiredTime=%f sec",
+                sc.FormatDateTimeMS(timestamp).GetChars(), price, direction,
+                refNames && *refNames ? refNames : "NONE",
+                balRhythm, rhythmTicks, balDuration,
+                sc.Input[IN_IMBALANCE_RHYTHM_THRESHOLD].GetInt(),
+                reqImbSwing,
+                sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].GetInt(),
+                reqPullback,
+                timeMult, reqImbTime);
+            sc.AddMessageToLog(msg, 0);
+        }
+        else if (imbalToBal)
+        {
+            sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL][index] = sc.Low[index] - offset;
+            sc.Subgraph[SG_STATE_IMBAL_TO_BAL][index] = (float)ACCEPT_STATE_BALANCED;
+            sc.Subgraph[SG_STATE_BAL_TO_IMBAL][index] = 0.0f;
+
+            if (!directionalConflict)
+                huntState = ACCEPT_HUNTING_BALANCE;
+
+            // Persistent audit text drawing (unique LineNumber per bar).
+            s_UseTool tool;
+            tool.DrawingType  = DRAWING_TEXT;
+            tool.BeginIndex   = index;
+            tool.BeginValue   = sc.Low[index] - offset;
+            tool.Region       = sc.GraphRegion;
+            tool.LineNumber   = ACCEPT_DRAWING_BASE_SHIFT_BAL + index;
+            tool.AddMethod    = UTAM_ADD_OR_ADJUST;
+            tool.DrawIndexOutOfRange = 0;
+            SCString label;
+            label.Format("FRESH SHIFT -> BALANCED\n%s | Imbalance %.1fm",
+                refNames && *refNames ? refNames : "NONE",
+                balDuration / 60.0f);
+            tool.Text = label;
+            sc.UseTool(tool);
+
+            SCString msg;
+            msg.Format("V2 FRESH CONDITION SHIFT: IMBALANCED -> BALANCED "
+                "time=%s price=%f reference=%s rhythm=%f rhythmDuration=%f sec",
+                sc.FormatDateTimeMS(timestamp).GetChars(), price,
+                refNames && *refNames ? refNames : "NONE",
+                balRhythm, balDuration);
+            sc.AddMessageToLog(msg, 0);
+        }
+
+        marketState = observedState;
+        shiftIndex  = index;
+        swingStartIndex = -1;  // re-anchor for the next rhythm
+    }
+
+    // ---- Acceptance monitoring while hunting (§9-§11)
+    if (huntState == ACCEPT_HUNTING_IMBALANCE && reqImbSwing > 0.0f)
+    {
+        const float imbSwing = direction > 0
+            ? price - imbSwingRef : imbSwingRef - price;
+
+        if (imbSwing >= reqImbSwing)
+        {
+            sc.Subgraph[SG_PRICE_ACCEPT][index] = sc.Low[index]
+                - 4.0f * (sc.TickSize > 0.0f ? sc.TickSize : 1.0f);
+            SCString msg;
+            msg.Format("V2 PRICE ACCEPTANCE QUALIFIED time=%s price=%f "
+                "imbSwing=%f required=%f rhythm=%f",
+                sc.FormatDateTimeMS(timestamp).GetChars(), price,
+                imbSwing, reqImbSwing, balRhythm);
+            sc.AddMessageToLog(msg, 0);
+        }
+
+        // Pullback qualification after the imbalance swing (§10)
+        if (imbSwing >= reqImbSwing)
+        {
+            const float pullback = direction > 0
+                ? (swingHigh != 0.0f ? swingHigh - price : 0.0f)
+                : (swingLow  != 0.0f ? price - swingLow  : 0.0f);
+            if (pullback >= reqPullback && reqPullback > 0.0f)
+            {
+                SCString msg;
+                msg.Format("V2 PULLBACK QUALIFIED time=%s price=%f "
+                    "pullback=%f required=%f",
+                    sc.FormatDateTimeMS(timestamp).GetChars(), price,
+                    pullback, reqPullback);
+                sc.AddMessageToLog(msg, 0);
+            }
+        }
+
+        // Time acceptance (§11)
+        const float elapsed =
+            (float)(timestamp.GetAsDouble() - (double)imbSwingRefTs);
+        if (reqImbTime > 0.0f && elapsed >= reqImbTime)
+        {
+            sc.Subgraph[SG_TIME_ACCEPT][index] = sc.High[index]
+                + 4.0f * (sc.TickSize > 0.0f ? sc.TickSize : 1.0f);
+            SCString msg;
+            msg.Format("V2 TIME ACCEPTANCE QUALIFIED time=%s price=%f "
+                "elapsed=%f sec required=%f sec",
+                sc.FormatDateTimeMS(timestamp).GetChars(), price,
+                elapsed, reqImbTime);
+            sc.AddMessageToLog(msg, 0);
+        }
+    }
+
+    // ---- Continuous state subgraphs (§23)
+    sc.Subgraph[SG_MARKET_STATE][index] = (float)marketState;
+    sc.Subgraph[SG_HUNT_STATE][index]   = (float)huntState;
+
+    if (debug)
+    {
+        SCString msg;
+        msg.Format("V2 ACCEPT EVAL: time=%s price=%f state=%d hunt=%d "
+            "rhythm=%f dur=%f reqSwing=%f reqPB=%f reqTime=%f "
+            "inside=%d above=%s below=%s",
+            sc.FormatDateTimeMS(timestamp).GetChars(), price,
+            marketState, huntState,
+            balRhythm, balDuration, reqImbSwing, reqPullback, reqImbTime,
+            info.insideAny ? 1 : 0,
+            *info.aboveNames ? info.aboveNames : "-",
+            *info.belowNames ? info.belowNames : "-");
+        Debug(sc, debug, msg);
+    }
+}
+
 // =============================================================================
 // MAIN BAR EVALUATION PIPELINE
 // =============================================================================
@@ -908,6 +1387,68 @@ const bool wdvaShortStructureBreak =
 
 
 // =============================================================================
+// SETUP QUALIFICATION LOCK
+// =============================================================================
+//
+// The area is the LOCATION/QUALIFICATION condition; the 3-minute structure
+// break is the TRIGGER. Once a qualifying break occurs near a PVA/WDVA area,
+// the setup is LOCKED in persistent state for the remainder of the trading
+// day — later bars neither re-qualify nor rescind it, and the lock never
+// flips long<->short intraday.
+
+const bool qualifyingLongBreak =
+    pvaLongStructureBreak || wdvaLongStructureBreak;
+
+const bool qualifyingShortBreak =
+    pvaShortStructureBreak || wdvaShortStructureBreak;
+
+int& longSetupLocked  = sc.GetPersistentInt(PK_LONG_SETUP_LOCKED);
+int& shortSetupLocked = sc.GetPersistentInt(PK_SHORT_SETUP_LOCKED);
+
+if (longSetupLocked == 0 && shortSetupLocked == 0
+    && (qualifyingLongBreak || qualifyingShortBreak))
+{
+    const bool pvaQual  = pvaLongStructureBreak  || pvaShortStructureBreak;
+    const bool wdvaQual = wdvaLongStructureBreak || wdvaShortStructureBreak;
+    const char* areaName =
+        pvaQual && wdvaQual ? "PVA+WDVA" : (pvaQual ? "PVA" : "WDVA");
+
+    if (qualifyingLongBreak && qualifyingShortBreak)
+    {
+        // Ambiguous same-bar long/short conflict — lock neither side.
+        SCString msg;
+        msg.Format("V2 SETUP CONFLICT: time=%s price=%f area=%s — "
+            "long and short qualified on the same bar; no lock established.",
+            sc.FormatDateTimeMS(timestamp).GetChars(),
+            sc.Close[index], areaName);
+        sc.AddMessageToLog(msg, 0);
+    }
+    else if (qualifyingLongBreak)
+    {
+        longSetupLocked = 1;
+        SCString msg;
+        msg.Format("V2 SETUP LOCKED: LONG %s structure qualification "
+            "time=%s price=%f",
+            areaName,
+            sc.FormatDateTimeMS(timestamp).GetChars(),
+            sc.Close[index]);
+        sc.AddMessageToLog(msg, 0);
+    }
+    else
+    {
+        shortSetupLocked = 1;
+        SCString msg;
+        msg.Format("V2 SETUP LOCKED: SHORT %s structure qualification "
+            "time=%s price=%f",
+            areaName,
+            sc.FormatDateTimeMS(timestamp).GetChars(),
+            sc.Close[index]);
+        sc.AddMessageToLog(msg, 0);
+    }
+}
+
+
+// =============================================================================
 // STRUCTURE BREAK DIAGNOSTICS
 // =============================================================================
 
@@ -921,7 +1462,8 @@ if (debug)
         "3MHigh=%f 3MLow=%f "
         "BreakLong=%d BreakShort=%d "
         "PVALong=%d PVAShort=%d "
-        "WDVALong=%d WDVAShort=%d",
+        "WDVALong=%d WDVAShort=%d "
+        "LSetup=%d SSetup=%d",
         nearPVAH ? 1 : 0,
         nearPVAL ? 1 : 0,
         nearWDVAH ? 1 : 0,
@@ -933,11 +1475,14 @@ if (debug)
         pvaLongStructureBreak ? 1 : 0,
         pvaShortStructureBreak ? 1 : 0,
         wdvaLongStructureBreak ? 1 : 0,
-        wdvaShortStructureBreak ? 1 : 0);
+        wdvaShortStructureBreak ? 1 : 0,
+        longSetupLocked, shortSetupLocked);
 
     sc.AddMessageToLog(structureMsg, 0);
 }
 
+
+    RunAcceptanceEngine(sc, index, timestamp, snapshot, debug);
 
 const MarketStructureContext structure =
     RunMarketStructureEngine(sc, timestamp, debug);
@@ -1050,6 +1595,77 @@ SCSFExport scsf_SashiV2Research(SCStudyInterfaceRef sc)
 
         sc.Input[IN_DEBUG].Name = "Debug Diagnostics";
         sc.Input[IN_DEBUG].SetYesNo(false);
+
+        sc.Input[IN_MDVAH_REFERENCE].Name = "MDVAH Reference (placeholder)";
+        sc.Input[IN_MDVAH_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+        sc.Input[IN_MDVAL_REFERENCE].Name = "MDVAL Reference (placeholder)";
+        sc.Input[IN_MDVAL_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+        sc.Input[IN_QDVAH_REFERENCE].Name = "QDVAH Reference (placeholder)";
+        sc.Input[IN_QDVAH_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+        sc.Input[IN_QDVAL_REFERENCE].Name = "QDVAL Reference (placeholder)";
+        sc.Input[IN_QDVAL_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+        sc.Input[IN_YDVAH_REFERENCE].Name = "YDVAH Reference (placeholder)";
+        sc.Input[IN_YDVAH_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+        sc.Input[IN_YDVAL_REFERENCE].Name = "YDVAL Reference (placeholder)";
+        sc.Input[IN_YDVAL_REFERENCE].SetChartStudySubgraphValues(0, 0, 0);
+
+        sc.Input[IN_IMBALANCE_RHYTHM_THRESHOLD].Name =
+            "Imbalance Rhythm Threshold (%)";
+        sc.Input[IN_IMBALANCE_RHYTHM_THRESHOLD].SetInt(60);
+        sc.Input[IN_IMBALANCE_RHYTHM_THRESHOLD].SetIntLimits(1, 200);
+
+        sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].Name =
+            "Imbalance Pullback Threshold (%)";
+        sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].SetInt(60);
+        sc.Input[IN_IMBALANCE_PULLBACK_THRESHOLD].SetIntLimits(1, 200);
+
+        sc.Input[IN_IMBALANCE_TIME_MULTIPLIER].Name =
+            "Imbalance Time Multiplier";
+        sc.Input[IN_IMBALANCE_TIME_MULTIPLIER].SetFloat(2.0f);
+        sc.Input[IN_IMBALANCE_TIME_MULTIPLIER].SetFloatLimits(0.1f, 20.0f);
+
+        // Acceptance Engine research subgraphs
+        sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL].Name = "Fresh Balance->Imbalance";
+        sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL].DrawStyle = DRAWSTYLE_DIAMOND;
+        sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL].PrimaryColor = RGB(255, 0, 0);
+        sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL].LineWidth = 3;
+        sc.Subgraph[SG_SHIFT_BAL_TO_IMBAL].DrawZeros = false;
+
+        sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL].Name = "Fresh Imbalance->Balance";
+        sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL].DrawStyle = DRAWSTYLE_DIAMOND;
+        sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL].PrimaryColor = RGB(0, 200, 0);
+        sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL].LineWidth = 3;
+        sc.Subgraph[SG_SHIFT_IMBAL_TO_BAL].DrawZeros = false;
+
+        sc.Subgraph[SG_PRICE_ACCEPT].Name = "Price Acceptance";
+        sc.Subgraph[SG_PRICE_ACCEPT].DrawStyle = DRAWSTYLE_POINT;
+        sc.Subgraph[SG_PRICE_ACCEPT].PrimaryColor = RGB(255, 165, 0);
+        sc.Subgraph[SG_PRICE_ACCEPT].LineWidth = 3;
+        sc.Subgraph[SG_PRICE_ACCEPT].DrawZeros = false;
+
+        sc.Subgraph[SG_TIME_ACCEPT].Name = "Time Acceptance";
+        sc.Subgraph[SG_TIME_ACCEPT].DrawStyle = DRAWSTYLE_POINT;
+        sc.Subgraph[SG_TIME_ACCEPT].PrimaryColor = RGB(0, 128, 255);
+        sc.Subgraph[SG_TIME_ACCEPT].LineWidth = 3;
+        sc.Subgraph[SG_TIME_ACCEPT].DrawZeros = false;
+
+        sc.Subgraph[SG_MARKET_STATE].Name = "Market State";
+        sc.Subgraph[SG_MARKET_STATE].DrawStyle = DRAWSTYLE_LINE;
+        sc.Subgraph[SG_MARKET_STATE].PrimaryColor = RGB(180, 180, 180);
+        sc.Subgraph[SG_MARKET_STATE].DrawZeros = false;
+
+        sc.Subgraph[SG_HUNT_STATE].Name = "Hunting State";
+        sc.Subgraph[SG_HUNT_STATE].DrawStyle = DRAWSTYLE_LINE;
+        sc.Subgraph[SG_HUNT_STATE].PrimaryColor = RGB(255, 255, 0);
+        sc.Subgraph[SG_HUNT_STATE].DrawZeros = true;
+
+        sc.Subgraph[SG_STATE_BAL_TO_IMBAL].Name = "State (Shifted Imbalance)";
+        sc.Subgraph[SG_STATE_BAL_TO_IMBAL].DrawStyle = DRAWSTYLE_IGNORE;
+        sc.Subgraph[SG_STATE_BAL_TO_IMBAL].DrawZeros = false;
+
+        sc.Subgraph[SG_STATE_IMBAL_TO_BAL].Name = "State (Shifted Balance)";
+        sc.Subgraph[SG_STATE_IMBAL_TO_BAL].DrawStyle = DRAWSTYLE_IGNORE;
+        sc.Subgraph[SG_STATE_IMBAL_TO_BAL].DrawZeros = false;
 
         return;
     }
